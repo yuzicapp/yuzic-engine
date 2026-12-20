@@ -403,6 +403,10 @@ public final class PlaybackEngine {
   /// The system has stopped the engine (or invalidated it) since it last ran.
   /// Anything that starts audio reclaims the session and the graph first.
   private var graphNeedsRestart = false
+
+  /// The graph is stopped because of an ordinary pause, with the session still
+  /// ours, rather than because the system took the audio.
+  private var graphPausedByUs = false
   private var graphNeedsReset = false
 
   /// Injectable so the listened-time tests do not have to sleep.
@@ -815,6 +819,13 @@ public final class PlaybackEngine {
    again once the other app lets go works.
    */
   private func reclaimAudioIfNeeded() throws {
+    // An ordinary pause stopped the graph and kept the session, so there is
+    // only the graph to start. If that fails, something took the session
+    // without saying so, and the full reclaim below is the answer.
+    if graphPausedByUs, !graphNeedsReset, !graphNeedsRestart, !graph.isRunning {
+      try? graph.start()
+    }
+    graphPausedByUs = false
     guard graphNeedsReset || graphNeedsRestart || !graph.isRunning else { return }
     do {
       if let reconfigure = reconfigureAudioSession {
@@ -983,6 +994,8 @@ public final class PlaybackEngine {
       fresh.pause()
       state = .paused
       publishNowPlaying()
+      graph.pause()
+      graphPausedByUs = true
     } catch {
       activePlayback = nil
       state = .paused
@@ -1103,6 +1116,8 @@ public final class PlaybackEngine {
         graph.cut(graph.activeVoice, to: 1)
       }
       activePlayback?.resume()
+      // Paused in the first half of a fade, the track coming in was held too.
+      if incomingPlayback !== activePlayback { incomingPlayback?.resume() }
       // Reopen the listening stretch the pause closed. Guarded so that calling
       // play() on an already-playing engine does not discard the open stretch
       // and restart it, which would quietly reset the count to zero.
@@ -1113,13 +1128,33 @@ public final class PlaybackEngine {
     }
   }
 
+  /**
+   Pause, and stop the graph rendering.
+
+   Pausing only the player nodes left the engine running, pushing silence to
+   the output for as long as the pause lasted. That is audio activity, and iOS
+   works out whether an app is playing from its audio rather than from the
+   `playbackState` it sets. Believing this one was still playing, it would turn
+   an AirPod press into another `pause`, which does nothing (yuzic#347, and
+   #298 before it). In-ear detection sends an explicit `play`, which is why
+   that kept working. It also kept the audio hardware awake.
+
+   The position is published before the graph stops, while the node can still
+   be asked for it.
+   */
   public func pause() {
+    // A fade still waiting for its reader would start on a stopped graph, or
+    // on a running one start music during the pause. The ticker begins it
+    // again after play.
+    if transitioning, !fading { cancelTransition() }
     activePlayback?.pause()
     incomingPlayback?.pause()
     closeListeningStretch()
     state = .paused
     publishNowPlaying()
     stopTicking()
+    graph.pause()
+    graphPausedByUs = true
   }
 
   /// Bank the stretch that has just ended. Idempotent, because pausing an
@@ -1411,8 +1446,12 @@ public final class PlaybackEngine {
     // Said out loud. A reconnection takes as long as a request, and going
     // quiet without a word is the behaviour this whole line of work exists to
     // remove.
-    state = .buffering
-    publishNowPlaying()
+    // Unless it was paused: the stream can drop then too, and reopening it must
+    // not start the music.
+    if state != .paused {
+      state = .buffering
+      publishNowPlaying()
+    }
     // The drought belonged to the playback about to be thrown away. Its count
     // stays — it is the track's, and the track is the same one.
     forgetUnderrun()
@@ -1448,6 +1487,12 @@ public final class PlaybackEngine {
         self.activeReader = opened
 
         let frame = Int64(resumeAt * opened.sampleRate)
+        // Paused before or during the reopen. Held the way an interruption
+        // holds a track, so the next play starts it from here.
+        if self.state == .paused {
+          self.pendingRestart = (frame, frame)
+          return
+        }
         let playback = TrackPlayback(reader: opened, voice: self.graph.activeVoice)
         self.wire(playback)
         self.activePlayback = playback
@@ -2257,7 +2302,8 @@ public final class PlaybackEngine {
         // fade ago, so it starts with that much already listened rather than
         // from zero.
         self.listenedAccumulated = duration / 2
-        self.listeningSince = self.now()
+        let paused = self.state == .paused
+        self.listeningSince = paused ? nil : self.now()
         self.transitioning = false
         self.fading = false
         /*
@@ -2282,13 +2328,14 @@ public final class PlaybackEngine {
          also stops `preloadNextIfIdle`, which requires `.playing`, so the track
          after this one is never preloaded either.
 
-         `.playing` unconditionally is correct here rather than a fix for one
-         stale value: audio from the incoming voice has been at full gain since
-         the crossover, so by the time this runs the engine *is* playing. A
-         paused engine cannot reach this — `pause()` pauses `incomingPlayback`
-         too, and a fade cannot be running while paused.
+         `.playing` is correct here rather than a fix for one stale value:
+         audio from the incoming voice has been at full gain since the
+         crossover, so by the time this runs the engine *is* playing. The
+         exception is a pause during the fade: the fade runs on timers, which
+         a pause does not stop, so this still arrives and must leave the
+         engine paused.
          */
-        self.state = .playing
+        if !paused { self.state = .playing }
         self.emit(.trackChanged(index: self.queue.activeIndex, id: next.id,
                                 previousListenedSec: listened))
         self.publishNowPlaying()

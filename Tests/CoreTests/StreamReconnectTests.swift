@@ -154,6 +154,36 @@ final class StreamReconnectTests: XCTestCase {
   }
 
   /**
+   A stream that drops while paused is reopened and held.
+
+   It used to start playing by itself: the reconnection never asked whether
+   anyone was listening.
+   */
+  func testAStreamLostWhilePausedDoesNotStartTheMusic() throws {
+    let (engine, factory) = try makeEngine(sequential: true)
+    try playAndSeek(engine, toSeconds: 8)
+    engine.pause()
+
+    var failures: [String] = []
+    engine.onEvent = { if case .failed(let failure) = $0 { failures.append(failure.message) } }
+    engine.failActiveTrackForTesting(ByteSourceError.fetchFailed("stream went away"))
+    settle { factory.offsetsAsked.count >= 2 }
+    settle(timeout: 0.5) { false }
+
+    XCTAssertEqual(factory.offsetsAsked.last, 8)
+    XCTAssertEqual(engine.state, .paused, "a reconnection started music nobody asked for")
+    XCTAssertFalse(engine.graphIsRunningForTesting)
+    XCTAssertEqual(engine.progress.positionSec, 8, accuracy: 1)
+    XCTAssertEqual(failures, [])
+
+    try engine.play()
+    settle { engine.state == .playing }
+    XCTAssertEqual(engine.state, .playing)
+    XCTAssertGreaterThanOrEqual(engine.progress.positionSec, 8)
+    XCTAssertEqual(factory.offsetsAsked.count, 2, "play opened the stream a third time")
+  }
+
+  /**
    A seekable source is left alone.
 
    Reconnecting a ranged track would throw away a working transport and its

@@ -9,6 +9,21 @@ Semver here is a promise about the **JavaScript API** — the methods on
 implementation detail may change in a patch release when the observable
 behaviour does not.
 
+## [Unreleased]
+
+### Fixed
+
+- **iOS: pausing stops the audio graph.** Only the player node was paused, so
+  the engine went on rendering silence, which iOS can take for playback. That
+  is the likely reason an AirPod press paused and never resumed (yuzic#347,
+  yuzic#298). Not confirmed on hardware.
+- iOS: pausing while a crossfade is being prepared, or is running, stays
+  paused. It moved to the next track and reported playing.
+- iOS: pausing and resuming early in a crossfade resumes the incoming track
+  too, not only the outgoing one.
+- iOS: a transcoded stream that drops while paused is reopened and held. It
+  used to start playing by itself.
+
 ## [1.3.2]
 
 ### Fixed

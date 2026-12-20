@@ -198,6 +198,12 @@ public final class AudioGraph {
     engine.stop()
   }
 
+  /// Stop rendering and keep everything scheduled, so `start` carries on from
+  /// the same sample. `stop` would throw the scheduled buffers away.
+  public func pause() {
+    engine.pause()
+  }
+
   /**
    Rebuild after the system pulled the rug out.
 

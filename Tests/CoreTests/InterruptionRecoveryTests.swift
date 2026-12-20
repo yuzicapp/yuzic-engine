@@ -107,6 +107,78 @@ final class InterruptionRecoveryTests: XCTestCase {
     XCTAssertEqual(failures, [], "a recovered interruption was reported as a failure", file: file, line: line)
   }
 
+  // MARK: - An ordinary pause
+
+  /**
+   A paused engine stops rendering (yuzic#347).
+
+   Pausing only the player node leaves `AVAudioEngine` pulling silence through
+   the output, which is audio activity the system can see.
+   */
+  func testPausingStopsTheGraphAndPlayPicksUpWhereItWas() throws {
+    try playingAtTwelveSeconds()
+    engine.pause()
+    XCTAssertEqual(engine.state, .paused)
+    XCTAssertFalse(engine.graphIsRunningForTesting, "still rendering silence while paused")
+    XCTAssertEqual(engine.progress.positionSec, 12, accuracy: 1)
+
+    try engine.play()
+    assertPlayingAtTwelve("play after a pause did not resume")
+  }
+
+  /// Audio comes back out, from where it stopped.
+  func testAudioContinuesAcrossAPause() throws {
+    try playingAtTwelveSeconds()
+    // The decode runs on its own thread; let it get ahead of the render.
+    settle(timeout: 0.5) { false }
+    XCTAssertGreaterThan(try peakOfHalfASecond(), 0.1, "the test was silent before the pause")
+    let before = engine.progress.positionSec
+    engine.pause()
+    XCTAssertEqual(engine.progress.positionSec, before, accuracy: 0.05)
+
+    try engine.play()
+    XCTAssertGreaterThan(try peakOfHalfASecond(), 0.1, "resumed into silence")
+    XCTAssertEqual(engine.progress.positionSec, before + 0.5, accuracy: 0.15)
+  }
+
+  private func peakOfHalfASecond() throws -> Float {
+    let rendered = try graph.renderOffline(frames: 22_050)
+    let samples = try XCTUnwrap(rendered.floatChannelData)[0]
+    return (0..<Int(rendered.frameLength)).map { abs(samples[$0]) }.max() ?? 0
+  }
+
+  /// Pausing while a crossfade's reader is still opening. The fade must not
+  /// start on the stopped graph when the reader lands.
+  func testPausingWhileACrossfadeIsBeingPreparedIsNotAFailure() throws {
+    try playingAtTwelveSeconds()
+    engine.discardPreloadForTesting()
+    engine.beginTransitionForTesting(over: 0.4)
+    engine.pause()
+    settle(timeout: 1) { false }
+
+    XCTAssertEqual(engine.state, .paused)
+    XCTAssertEqual(engine.queue.activeIndex, 0)
+    XCTAssertEqual(failures, [])
+    XCTAssertFalse(engine.graphIsRunningForTesting)
+  }
+
+  /// Pausing inside a running fade stays paused past its midpoint, and play
+  /// carries on into the next track.
+  func testPausingDuringACrossfadeStaysPaused() throws {
+    try playingAtTwelveSeconds()
+    engine.beginTransitionForTesting(over: 0.8)
+    settle(timeout: 0.2) { false }
+    engine.pause()
+    settle(timeout: 1.2) { false }
+    XCTAssertEqual(engine.state, .paused, "the fade's midpoint reported a paused engine as playing")
+    XCTAssertFalse(engine.graphIsRunningForTesting)
+
+    try engine.play()
+    XCTAssertEqual(engine.state, .playing)
+    XCTAssertTrue(engine.graphIsRunningForTesting)
+    XCTAssertEqual(failures, [])
+  }
+
   // MARK: - Interruptions
 
   func testAnInterruptionPausesAndHoldsThePosition() throws {
