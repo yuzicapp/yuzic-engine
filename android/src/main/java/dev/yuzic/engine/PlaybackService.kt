@@ -701,11 +701,9 @@ private class EnginePlayer(private val graph: AudioGraph) :
 
   override fun play() {
     // The lock screen and Android Auto reach playback through here, so this
-    // needs the same re-establish as the module's `play`: `play()` alone does
-    // nothing to a player left in `STATE_IDLE` by a failed stream or a `stop`,
-    // and the car's play button would simply do nothing.
-    if (active.playbackState == Player.STATE_IDLE) active.prepare()
-    active.play()
+    // is the module's `play`: it re-establishes a player left in `STATE_IDLE`
+    // by a failed stream or a `stop`, and resumes both halves of a crossfade.
+    PlaybackService.core.play()
   }
 
   override fun pause() {
@@ -717,7 +715,7 @@ private class EnginePlayer(private val graph: AudioGraph) :
   }
 
   override fun setPlayWhenReady(playWhenReady: Boolean) {
-    if (playWhenReady) active.play() else pause()
+    if (playWhenReady) play() else pause()
   }
 
   override fun seekTo(positionMs: Long) {

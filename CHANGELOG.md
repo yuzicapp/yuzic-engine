@@ -9,6 +9,15 @@ Semver here is a promise about the **JavaScript API** — the methods on
 implementation detail may change in a patch release when the observable
 behaviour does not.
 
+## [1.3.4]
+
+### Fixed
+
+- Android: pausing during a crossfade pauses both tracks. The app's pause and
+  the sleep timer only reached one of them, so the other went on playing.
+- Android: resuming before a crossfade's midpoint resumes the incoming track
+  too. From the lock screen or a car it stayed paused, and the music faded out.
+
 ## [1.3.3]
 
 ### Fixed

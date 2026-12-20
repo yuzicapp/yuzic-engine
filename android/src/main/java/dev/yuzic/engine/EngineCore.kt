@@ -122,7 +122,7 @@ internal class EngineCore {
     // fade and then drop it. Sleep is the case that curve is worst for.
     graph.ramp(graph.activeVoice, 0f, fadeSeconds, AudioGraph.FadeCurve.LINEAR)
     main.postDelayed({
-      graph.activeVoice.player.pause()
+      pauseVoices(graph)
       // Put the fade back where it was found. Without this, pressing play the
       // next morning starts a track at zero gain and looks like a dead player
       // — the same bug the iOS engine calls out at PlaybackEngine.swift:163.
@@ -1043,12 +1043,32 @@ internal class EngineCore {
    resumed a `TrackPlayback` that had been stopped and could never sound
    again. Both now re-establish instead of resuming a corpse.
   */
-  fun play() = onPlayer {
-    if (it.playbackState == Player.STATE_IDLE) it.prepare()
-    it.play()
+  fun play() {
+    val graph = requireGraph()
+    onMain {
+      resume(graph.activeVoice.player)
+      // Before the crossover the incoming track is on the idle voice, and
+      // `pause` held it too. Left there, it would become the active voice
+      // while still paused and the music would fade out to nothing.
+      if (transitioning) resume(graph.idleVoice.player)
+    }
   }
 
-  fun pause() = onPlayer { it.pause() }
+  private fun resume(player: ExoPlayer) {
+    if (player.playbackState == Player.STATE_IDLE) player.prepare()
+    player.play()
+  }
+
+  /** Both voices: during a crossfade the pair is audible, and pausing one leaves the other playing. */
+  fun pause() {
+    val graph = requireGraph()
+    onMain { pauseVoices(graph) }
+  }
+
+  private fun pauseVoices(graph: AudioGraph) {
+    graph.voiceA.player.pause()
+    graph.voiceB.player.pause()
+  }
 
   fun stop() = onPlayer { it.stop() }
 
